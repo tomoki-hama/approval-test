@@ -1,0 +1,72 @@
+name: t2
+on: workflow_dispatch
+permissions: {}
+jobs:
+  one:
+    runs-on: ubuntu-24.04
+    environment: gate
+    steps:
+      - run: echo "VALUE=one-$GITHUB_RUN_ID"
+  two:
+    runs-on: ubuntu-24.04
+    environment: gate
+    steps:
+      - run: echo two
+  four:
+    needs: one
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo four
+  three:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for one, then read its log
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          ATT: ${{ github.run_attempt }}
+        run: |
+          seen_four=no
+          done_one=no
+          waits=0
+          for i in $(seq 1 100); do
+            gh api "repos/$R/actions/runs/$RUN/attempts/$ATT/jobs" --jq '.jobs[] | "\(.name) \(.status) \(.conclusion) \(.id)"' > jobs.txt || true
+            echo "poll $i"
+            cat jobs.txt
+            if grep -qE '^one (waiting|pending|queued) ' jobs.txt; then
+              waits=$((waits + 1))
+            fi
+            if grep -q '^four ' jobs.txt && ! grep -q '^one completed ' jobs.txt; then
+              seen_four=yes
+            fi
+            if grep -q '^one completed success ' jobs.txt; then
+              done_one=yes
+              break
+            fi
+            sleep 10
+          done
+          N=0
+          : > err.txt
+          if [ "$done_one" = yes ]; then
+            ID=$(awk '$1 == "one" { print $4 }' jobs.txt)
+            for k in $(seq 1 12); do
+              gh api "repos/$R/actions/jobs/$ID/logs" > one.log 2> err.txt && break
+              sleep 5
+            done
+            N=$(tr -d '\r' < one.log | grep -c " VALUE=one-$RUN$" || true)
+          fi
+          {
+            echo "結果 0: job one の終わりを見た = $done_one（one の承認待ちを見た回 = $waits）"
+            echo ""
+            echo "結果 1: job one が終わる前に、needs で待つ job four が一覧に出た = $seen_four"
+            echo ""
+            echo "結果 2: job one の log から値の行を読めた数 = $N（1 なら読めた）"
+            if [ -s err.txt ]; then
+              echo ""
+              echo "読めなかった時の知らせ: $(tail -c 300 err.txt)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
